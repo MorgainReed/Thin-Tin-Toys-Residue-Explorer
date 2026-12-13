@@ -132,7 +132,7 @@ html, body{
   border-color: #2F7F7B;
 }
 
-/* Status banner above KPI cards, this will house nessages about data files */
+/* Status banner above KPI cards, this will house messages about data files */
 .status-banner {
   background-color: #FFF8EE;
   border: 1.5px dashed #2F7F7B;
@@ -143,7 +143,7 @@ html, body{
   font-weight: 600;
 }
 
-/* Center table headers and cells, important overrides default*/
+/* Center table headers and cells, !important overrides default*/
 .main-card table th,
 .main-card table td {
   text-align: center !important;
@@ -204,14 +204,17 @@ ui <- fluidPage(
           label = "Upload Testing CSV File",
           accept = c(".csv", "text/csv")
         ),
-      # Product and date range availability are dynamic according to whats available
+      # Product and date range availability are dynamic according to what's available
       # in the data file
         uiOutput("product_selector_ui"),
         uiOutput("date_range_ui")
       ),
-    # 
+    # Investigation limit inputs each have a reset button which resets to defined 
+    # defaults to make things easier for user.
+    # aria-label creates small tooltip upon hover to ensure user is clear on what the
+    # button will do.
       div(
-        class = "sidebar-card",
+        class = "sidebar-panel-card",
         h3("2. Investigation Limits"),
         div(
           style = "display: flex; align-items: flex-end; gap: 8px; margin-bottom: 10px;",
@@ -268,7 +271,7 @@ ui <- fluidPage(
           )
         )
       ),
-
+    # Export controls to download PNG plots
       div(
         class = "sidebar-panel-box",
         h3("3. Export Plots"),
@@ -278,7 +281,8 @@ ui <- fluidPage(
       )
     ),
 
-    # Main content area
+    # Main content area: status banner, KPI cards, time series, flagged and clicked 
+    # points review, and density plot
     column(
       width = 8,
       uiOutput("upload_status_ui"),
@@ -312,13 +316,16 @@ ui <- fluidPage(
           )
         )
       ),
+      
+    # Time series plot with click interaction enabled so users can inspect individual
+    # observations
       div(
         class = "main-card",
         h3("Production-Day Time Series"),
         p("Click a plotted point to inspect its date and original data row number."),
         plotOutput("timeseries_plot", click = "plot_click", height = "320px")
       ),
-
+    # Show clicked points above flagged data table, blank if no clicked point
       div(
         class = "main-card",
         h3("Clicked Point & Flagged Points Review"),
@@ -326,7 +333,15 @@ ui <- fluidPage(
         hr(),
         uiOutput("flagged_points_ui")
       ),
-
+    # Dedicated panel for viewing and restoring excluded rows so users can
+    # reintroduce removed observations even if all flagged rows were removed.
+    div(
+      class = "main-card",
+      h4("Excluded Data Rows"),
+      uiOutput("excluded_rows_ui")
+    ),
+    
+    # Density plot that shows strictly above zero residue measurements
       div(
         class = "main-card",
         h3("Positive-Residue Density Plot"),
@@ -336,9 +351,14 @@ ui <- fluidPage(
   )
 )
 
+# Server logic: manages reactive data loading, threshold resets, filtering,
+# summary metrics, plotting, interactive table inspection, and PNG downloads
 server <- function(input, output, session) {
+  # Tracks excluded data rows, upon new upload, initializes empty
   removed_rows <- reactiveVal(integer(0))
   
+  # Parse and validate uploaded CSV inside tryCatch so the plots do not crash,
+  # instead there is an error message shown
   raw_load <- reactive({
     req(input$residue_file)
     tryCatch(
@@ -347,6 +367,7 @@ server <- function(input, output, session) {
     )
   })
   
+  # Reset observers restore each data limit back to its default value
   observeEvent(input$reset_run_threshold, {
     updateNumericInput(session, "run_threshold", value = 70)
   })
@@ -359,10 +380,52 @@ server <- function(input, output, session) {
     updateNumericInput(session, "single_threshold", value = 140)
   })
   
+  # Clear removed-row tracking when new CSV uploaded
   observeEvent(input$residue_file, {
     removed_rows(integer(0))
   })
+  # Render excluded row IDs and restore controls whenever rows have been removed;
+  # allows both selective restoration or restoring all excluded rows at once.
+  output$excluded_rows_ui <- renderUI({
+    rem <- removed_rows()
+    if (length(rem) == 0) {
+      return(p("No data rows are currently removed."))
+    }
+    
+    tagList(
+      p(sprintf("Removed data row(s): %s", paste(rem, collapse = ", "))),
+      selectInput(
+        inputId = "rows_to_restore",
+        label = "Select Row(s) to Restore (optional)",
+        choices = rem,
+        multiple = TRUE
+      ),
+      actionButton(
+        inputId = "restore_selected_rows",
+        label = "Restore Selected Rows",
+        class = "btn-sunshine"
+      ),
+      actionButton(
+        inputId = "restore_all_rows",
+        label = "Restore All Removed Rows"
+      )
+    )
+  })
   
+  # Restore only the chosen row IDs while keeping other removals intact
+  observeEvent(input$restore_selected_rows, {
+    req(input$rows_to_restore)
+    to_restore <- as.integer(input$rows_to_restore)
+    removed_rows(setdiff(removed_rows(), to_restore))
+  })
+  
+  # Restore every removed row at once
+  observeEvent(input$restore_all_rows, {
+    removed_rows(integer(0))
+  })
+  
+  # Display prompt banner before upload, red banner and reason upon failure,
+  # or summary counts if the file is valid.
   output$upload_status_ui <- renderUI({
     if (is.null(input$residue_file)) {
       div(
@@ -394,12 +457,14 @@ server <- function(input, output, session) {
     }
   })
   
+  # Expose validated payload only when validation succeeded
   loaded_bundle <- reactive({
     res <- raw_load()
     req(isTRUE(res$ok))
     res$payload
   })
   
+  # Populate product choices from upload's product column headers
   output$product_selector_ui <- renderUI({
     bundle <- loaded_bundle()
     selectInput(
@@ -410,6 +475,9 @@ server <- function(input, output, session) {
     )
   })
   
+  # Populate date bounds based on minimum and maximum dates in file
+  # These dates are not determined by min and max dates in file by product to keep
+  # the range consistent. 
   output$date_range_ui <- renderUI({
     bundle <- loaded_bundle()
     dateRangeInput(
@@ -422,6 +490,8 @@ server <- function(input, output, session) {
     )
   })
   
+  # Reactive series: filters by product and date range, sorts chronologically,
+  # computed flags with current thresholds, and excludes removed rows
   active_series_df <- reactive({
     bundle <- loaded_bundle()
     req(input$selected_product, input$date_range)
@@ -444,6 +514,7 @@ server <- function(input, output, session) {
     series_df
   })
   
+  # Shared summary is reactive so KPIs and density plot use the same calculations
   metrics_summary <- reactive({
     compute_residue_metrics(active_series_df())
   })
@@ -456,6 +527,7 @@ server <- function(input, output, session) {
     metrics_summary()$positive_count
   })
   
+  # Format p-value for display, round very small values to < 0.0001 for a clean display
   output$ad_pvalue_out <- renderText({
     p_val <- metrics_summary()$ad_p
     if (is.na(p_val)) {
@@ -471,6 +543,8 @@ server <- function(input, output, session) {
     metrics_summary()$ad_note
   })
   
+# Build the time-series plot using color and shape to distinguish between flagged
+  # versus normal points, so colorblind users will be able to distinguish between the two.
  build_timeseries_plot <- reactive({
     df <- active_series_df()
     req(nrow(df) > 0)
@@ -535,7 +609,8 @@ server <- function(input, output, session) {
         plot.title = element_text(color = "#1B3B39", face = "bold")
       )
   })
-  
+ 
+# Build density plot for values > 0 with rug ticks
   build_density_plot <- reactive({
     pos_vals <- metrics_summary()$positive_values
     req(length(pos_vals) > 0)
@@ -575,6 +650,7 @@ server <- function(input, output, session) {
     build_density_plot()
   })
   
+# Inspect the single closest point to a user click on time series plot
   output$clicked_point_table <- renderTable({
     df <- active_series_df()
     req(nrow(df) > 0, !is.null(input$plot_click))
@@ -601,27 +677,34 @@ server <- function(input, output, session) {
       check.names = FALSE
     )
   })
-  
+ 
+# Display all flagged rows with a flag reason for user ease 
+  # List all currently flagged rows along with human-readable trigger reasons.
+  # Evaluate classify_flag_reasons() on the full chronological series (df$residue)
+  # rather than flagged_df$residue so consecutive-run detection respects actual
+  # observation order instead of compressing separated flagged points together.
   output$flagged_points_ui <- renderUI({
     df <- active_series_df()
-    flagged_df <- df[isTRUE_vec(df$flagged), , drop = FALSE]
+    flag_mask <- isTRUE_vec(df$flagged)
+    flagged_df <- df[flag_mask, , drop = FALSE]
     
     if (nrow(flagged_df) == 0) {
       return(p("No flagged points in the current selection."))
     }
     
-    reasons <- classify_flag_reasons(
-      values = flagged_df$residue,
+    all_reasons <- classify_flag_reasons(
+      values = df$residue,
       run_threshold = input$run_threshold,
       run_length = input$run_length,
       single_threshold = input$single_threshold
     )
+    reasons <- all_reasons[flag_mask]
     
     flagged_view <- data.frame(
       Date = as.character(flagged_df$date),
-      'Residue (µg/part)' = flagged_df$residue,
-      'Flag Reason' = reasons,
-      'Data Row' = flagged_df$.data_row,
+      "Residue (µg/part)" = flagged_df$residue,
+      "Flag Reason" = reasons,
+      "Data Row" = flagged_df$.data_row,
       check.names = FALSE
     )
     
@@ -631,8 +714,44 @@ server <- function(input, output, session) {
         flagged_view
       })
     )
+    
+    # Allow analysts to select flagged original data rows to exclude from active
+    # analysis, or restore previously removed rows without reloading the CSV.
+    removed_current <- intersect(removed_rows(), df$.data_row)
+    
+    tagList(
+      h4(sprintf("Flagged Points (%d)", nrow(flagged_df))),
+      renderTable({
+        flagged_view
+      }),
+      selectInput(
+        inputId = "rows_to_remove",
+        label = "Select Flagged Data Row(s) to Remove",
+        choices = stats::setNames(
+          flagged_df$.data_row,
+          sprintf("Row %d (%s: %.2f µg/part)", flagged_df$.data_row, as.character(flagged_df$date), flagged_df$residue)
+        ),
+        multiple = TRUE
+      ),
+      actionButton(
+        inputId = "remove_selected_rows",
+        label = "Remove Selected Rows",
+        class = "btn-sunshine"
+      ),
+      if (length(removed_current) > 0) {
+        tagList(
+          br(), br(),
+          p(sprintf("Currently excluded data rows: %s", paste(removed_current, collapse = ", "))),
+          actionButton(
+            inputId = "restore_removed_rows",
+            label = "Restore All Removed Rows"
+          )
+        )
+      }
+    )
   })
   
+# Download handlers reuse reactive plot builders and write 300-DPI PNG files  
   output$dl_timeseries_png <- downloadHandler(
     filename = function() {
       prod_slug <- gsub("[^A-Za-z0-9_-]+", "_", input$selected_product %||% "all")
@@ -668,7 +787,18 @@ server <- function(input, output, session) {
       )
     }
   )
+  # Append newly chosen flagged data rows to removed_rows() while keeping
+  # integer types and avoiding duplicate entries.
+  observeEvent(input$remove_selected_rows, {
+    req(input$rows_to_remove)
+    ids <- as.integer(input$rows_to_remove)
+    removed_rows(unique(c(removed_rows(), ids)))
+  })
   
+  # Clear excluded rows so analysts can bring removed points back into the series.
+  observeEvent(input$restore_removed_rows, {
+    removed_rows(integer(0))
+  })
 }
 
 shinyApp(ui = ui, server = server)

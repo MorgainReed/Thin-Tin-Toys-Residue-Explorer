@@ -1,6 +1,9 @@
+# RStudio project metadata and R session artifacts
 .Rproj.user
 .Rhistory
 .RData
 .Ruserdata
+
+# OS-generate folder metadata and thumbnail caches
 .DS_Store
 Thumbs.db

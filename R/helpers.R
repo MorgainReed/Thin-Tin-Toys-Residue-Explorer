@@ -193,16 +193,16 @@ classify_flag_reasons <- function(values,
   }
 # Returns zero-length character if there is nothing to display
   
-  single_hit <- !is.na(values) & (values >= single_threshold)
+  single_hit <- !is.na(values) & (values > single_threshold)
 # Flags observations at or above the single threshold, which defaults to
-# 140 according to initial brief, if user ddoesn't input anythign in UI
+# 140 according to initial brief, if user doesn't input anything in UI
 
 # This block marks each point meeting or exceeding the run threshold of 70, ensures
 # NAs stay false, compresses consecutive identical Booleans into run lengths,
 # compares that to the default run length of 3 or above, and marks each point
 # identified in consecutive run, so each run value is flagged. This block also 
   # uses default values if user does not input new values to UI.
-  in_run_zone <- !is.na(values) & (values >= run_threshold)
+  in_run_zone <- !is.na(values) & (values > run_threshold)
   r <- rle(in_run_zone)
   run_hit <- rep(FALSE, n)
   idx <- 1L
@@ -228,4 +228,10 @@ classify_flag_reasons <- function(values,
       "Flagged"
     }
   }, character(1))
+}
+
+# Function 6: null/empty fallback operator used when building export file names before a
+# selection is populated.
+`%||%` <- function(x, y) {
+  if (is.null(x) || length(x) == 0) y else x
 }
